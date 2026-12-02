@@ -15,6 +15,7 @@ from lablens.chunking import Chunk
 from lablens.config import DEVELOPMENT_EVAL_PATH, EVAL_DIR, HOLDOUT_EVAL_PATH, PROCESSED_DIR, PROJECT_ROOT
 from lablens.evaluation import EvaluationCase, EvaluationCorpus, GoldAnchor, load_cases
 from lablens.indexing import index_info
+from lablens.lexical_retrieval import BM25Result
 from lablens.retrieval import RetrievalResult, open_retriever, validate_top_k
 
 
@@ -41,7 +42,7 @@ def anchor_covered(anchor: GoldAnchor, chunks: list[Chunk]) -> bool:
     return False
 
 
-def score_case(case: EvaluationCase, result: RetrievalResult, top_k: int = 5) -> dict:
+def score_case(case: EvaluationCase, result: RetrievalResult | BM25Result, top_k: int = 5) -> dict:
     """Compute first complete group rank, coverage and independent leakage checks."""
     validate_top_k(top_k)
     if case.request != result.request:
@@ -149,7 +150,9 @@ def dataset_fingerprint(cases: list[EvaluationCase]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def run_benchmark(split: str, top_k: int, strategy: str) -> Path:
+def run_benchmark(split: str, top_k: int, strategy: str, method: str = "dense") -> Path:
+    if method not in ("dense", "bm25"):
+        raise ValueError("Unknown retrieval method.")
     corpus = EvaluationCorpus.load()
     path = DEVELOPMENT_EVAL_PATH if split == "development" else HOLDOUT_EVAL_PATH
     cases = load_cases(path, corpus, split)
@@ -158,8 +161,13 @@ def run_benchmark(split: str, top_k: int, strategy: str) -> Path:
     started = datetime.now(timezone.utc)
     run_id = started.strftime("%Y%m%dT%H%M%SZ") + "-" + uuid4().hex[:8]
     start = perf_counter()
-    with open_retriever(strategy=strategy) as retriever:
-        chunks = verify_index_snapshot(retriever, corpus)
+    if method == "bm25":
+        from lablens.lexical_retrieval import lexical_config, open_bm25_retriever
+        session = open_bm25_retriever(strategy=strategy, corpus=corpus)
+    else:
+        session = open_retriever(strategy=strategy)
+    with session as retriever:
+        chunks = retriever.chunks if method == "bm25" else verify_index_snapshot(retriever, corpus)
         session_ms = (perf_counter() - start) * 1000
         info = dict(retriever.info)
         for case in cases:
@@ -199,12 +207,14 @@ def run_benchmark(split: str, top_k: int, strategy: str) -> Path:
     output = EVAL_DIR / "runs" / run_id
     output.mkdir(parents=True, exist_ok=False)
     report = {"run_id": run_id, "started_at": started.isoformat(), "split": split, "strategy": strategy,
-              "method": "dense", "top_k": top_k, "metric_version": "span_union_v1",
+              "method": method, "top_k": top_k, "metric_version": "span_union_v1",
               "dataset_sha256": dataset_fingerprint(cases), "corpus_snapshot": corpus.snapshot,
               "git": git, "index": info, "session_validation_ms": session_ms,
               "run_wall_ms": (perf_counter() - start) * 1000, "api_calls": 0,
               "summary": summary, "by_category": categories,
               "error_types": dict(Counter(r["error"] for r in rows if r["error"]))}
+    if method == "bm25":
+        report["retrieval_config"] = lexical_config()
     (output / "results.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False)+"\n" for r in rows), encoding="utf-8")
     (output / "summary.json").write_text(json.dumps(report, indent=2, ensure_ascii=False)+"\n", encoding="utf-8")
     print(json.dumps(summary, indent=2))
@@ -218,6 +228,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--split", choices=("development", "holdout"), default="development")
     parser.add_argument("--strategy", choices=("fixed_v1", "heading_v1"), default="fixed_v1")
+    parser.add_argument("--method", choices=("dense", "bm25"), default="dense")
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--allow-holdout", action="store_true", help="Use only after final configuration is frozen")
     args = parser.parse_args()
@@ -225,7 +236,7 @@ def main():
         parser.error("Holdout reserved for final comparison; explicit --allow-holdout required.")
     try:
         validate_top_k(args.top_k)
-        run_benchmark(args.split, args.top_k, args.strategy)
+        run_benchmark(args.split, args.top_k, args.strategy, args.method)
     except (ValueError, OSError, KeyError) as exc:
         parser.exit(1, f"Evaluation setup failed: {exc}\n")
 
