@@ -134,3 +134,98 @@ def test_mismatched_vector_payload_detected(tmp_path, corpus):
                            payload={"doc_id": "WRONG"}, points=[point_id(chunks[0].chunk_id)], wait=True)
     with pytest.raises(ValueError, match="point links"):
         inspect_index(db, qdrant)
+
+
+@pytest.mark.parametrize("strategy", ["fixed_v1", "heading_v1"])
+def test_cli_build_routes_strategy(monkeypatch, tmp_path, corpus, strategy):
+    """Verify CLI routing without model inference or Qdrant."""
+    import sys
+    from lablens import indexing
+
+    records, parsed, _, engine = corpus
+    chunks = [c for p in parsed for c in chunk_document(
+        p, engine.tokenizer, engine.tokenizer_sha256, strategy)]
+    snapshot = tmp_path / f"chunks_{strategy}.jsonl"
+    snapshot.write_text("\n".join(c.model_dump_json() for c in chunks), encoding="utf-8")
+    monkeypatch.setattr(indexing, "PROCESSED_DIR", tmp_path)
+    monkeypatch.setattr(indexing, "load_manifest", lambda: records)
+    monkeypatch.setattr(indexing, "load_parsed_documents", lambda path, docs: parsed)
+    monkeypatch.setattr(indexing, "EmbeddingEngine", lambda: engine)
+    events = []
+    info = indexing.index_info(records, chunks, engine, strategy)
+
+    def fake_build(docs, actual_chunks, actual_engine, db_path, qdrant_path, strategy):
+        assert docs == records and actual_chunks == chunks and actual_engine is engine
+        events.append(("build", strategy))
+        return info
+
+    def fake_inspect(db_path, qdrant_path, strategy):
+        events.append(("inspect", strategy))
+        return info
+
+    monkeypatch.setattr(indexing, "build_index", fake_build)
+    monkeypatch.setattr(indexing, "inspect_index", fake_inspect)
+    monkeypatch.setattr(sys, "argv", ["indexing", "--strategy", strategy])
+    indexing.main()
+    assert events == [("build", strategy), ("inspect", strategy)]
+
+
+@pytest.mark.parametrize("strategy", ["fixed_v1", "heading_v1"])
+def test_cli_inspect_routes_strategy(monkeypatch, tmp_path, corpus, strategy):
+    """Inspect must read the selected SQL snapshot and never initialize the model."""
+    import sys
+    from lablens import indexing
+
+    records, _, chunks, engine = corpus
+    info = indexing.index_info(records, chunks, engine, strategy)
+    events = []
+    monkeypatch.setattr(indexing, "DATABASE_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(indexing, "load_manifest", lambda: records)
+
+    def fake_inspect(db_path, qdrant_path, strategy):
+        events.append(("inspect", strategy))
+        return info
+
+    def fake_read(conn, strategy):
+        events.append(("read", strategy))
+        return sorted(records, key=lambda r: r.doc_id)
+
+    def forbidden_engine():
+        pytest.fail("Inspect must not initialize embeddings.")
+
+    monkeypatch.setattr(indexing, "inspect_index", fake_inspect)
+    monkeypatch.setattr(indexing, "read_documents", fake_read)
+    monkeypatch.setattr(indexing, "EmbeddingEngine", forbidden_engine)
+    monkeypatch.setattr(sys, "argv", ["indexing", "--inspect", "--strategy", strategy])
+    indexing.main()
+    assert events == [("inspect", strategy), ("read", strategy)]
+
+
+def test_strategy_collections_coexist_and_failed_rebuild_is_isolated(tmp_path, corpus):
+    """A heading build or interrupted rebuild must not modify the fixed baseline."""
+    pytest.importorskip("qdrant_client")
+    records, parsed, fixed, engine = corpus
+    heading = [c for p in parsed for c in chunk_document(
+        p, engine.tokenizer, engine.tokenizer_sha256, "heading_v1")]
+    db, qdrant = tmp_path / "lab.db", tmp_path / "vectors"
+    fixed_info = build_index(records, fixed, engine, db, qdrant)
+    heading_info = build_index(records, heading, engine, db, qdrant, "heading_v1")
+    assert fixed_info["build_id"] != heading_info["build_id"]
+    assert inspect_index(db, qdrant, "fixed_v1") == fixed_info
+    assert inspect_index(db, qdrant, "heading_v1") == heading_info
+    with closing(connect_db(db)) as conn:
+        for strategy, chunks in [("fixed_v1", fixed), ("heading_v1", heading)]:
+            assert all(read_chunk(conn, c.chunk_id, strategy) == c for c in chunks)
+
+    class BrokenEngine(FakeEngine):
+        def embed_passages(self, texts):
+            raise RuntimeError("simulated failure")
+
+    with pytest.raises(RuntimeError, match="simulated failure"):
+        build_index(records, heading, BrokenEngine(), db, qdrant, "heading_v1")
+    with pytest.raises(ValueError, match="not ready"):
+        inspect_index(db, qdrant, "heading_v1")
+    assert inspect_index(db, qdrant, "fixed_v1") == fixed_info
+    assert build_index(records, heading, engine, db, qdrant, "heading_v1") == heading_info
+    assert inspect_index(db, qdrant, "heading_v1") == heading_info
+    assert inspect_index(db, qdrant, "fixed_v1") == fixed_info

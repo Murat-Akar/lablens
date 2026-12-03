@@ -225,23 +225,27 @@ def inspect_index(db_path: Path, qdrant_path: Path, strategy=STRATEGY) -> dict:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inspect", action="store_true", help="Verify saved index without loading model")
+    parser.add_argument("--strategy", choices=("fixed_v1", "heading_v1"),
+                        default=STRATEGY, help="Select the chunk snapshot and collection")
     args = parser.parse_args()
     start = perf_counter()
     if args.inspect:
-        info = inspect_index(DATABASE_PATH, QDRANT_PATH)
+        info = inspect_index(DATABASE_PATH, QDRANT_PATH, strategy=args.strategy)
         # Validate against the actual current manifest, not merely SQL counts.
         current = sorted(load_manifest(), key=lambda r: r.doc_id)
         with closing(connect_db(DATABASE_PATH)) as conn:
-            if read_documents(conn) != current:
+            if read_documents(conn, strategy=args.strategy) != current:
                 raise ValueError("Index manifest is stale; rebuild required.")
     else:
         records = load_manifest()
         parsed = load_parsed_documents(PROCESSED_DIR / "parsed_documents.jsonl", records)
         engine = EmbeddingEngine()
-        chunks = load_chunks(PROCESSED_DIR / f"chunks_{STRATEGY}.jsonl", records,
-                             parsed, engine.tokenizer, engine.tokenizer_sha256)
-        info = build_index(records, chunks, engine, DATABASE_PATH, QDRANT_PATH)
-        inspect_index(DATABASE_PATH, QDRANT_PATH)
+        chunks = load_chunks(PROCESSED_DIR / f"chunks_{args.strategy}.jsonl", records,
+                             parsed, engine.tokenizer, engine.tokenizer_sha256,
+                             strategy=args.strategy)
+        info = build_index(records, chunks, engine, DATABASE_PATH, QDRANT_PATH,
+                           strategy=args.strategy)
+        inspect_index(DATABASE_PATH, QDRANT_PATH, strategy=args.strategy)
     print("\nIndex ready")
     print("Collection:", info["collection"])
     print("Documents:", info["documents"])
