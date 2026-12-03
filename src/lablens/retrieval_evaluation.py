@@ -18,6 +18,7 @@ from lablens.indexing import index_info
 from lablens.lexical_retrieval import BM25Result
 from lablens.hybrid_retrieval import HybridResult, POOL_K
 from lablens.retrieval import RetrievalResult, open_retriever, validate_top_k
+from lablens.reranking import RerankedResult
 
 
 def anchor_covered(anchor: GoldAnchor, chunks: list[Chunk]) -> bool:
@@ -43,7 +44,7 @@ def anchor_covered(anchor: GoldAnchor, chunks: list[Chunk]) -> bool:
     return False
 
 
-def score_case(case: EvaluationCase, result: RetrievalResult | BM25Result | HybridResult, top_k: int = 5) -> dict:
+def score_case(case: EvaluationCase, result: RetrievalResult | BM25Result | HybridResult | RerankedResult, top_k: int = 5) -> dict:
     """Compute first complete group rank, coverage and independent leakage checks."""
     validate_top_k(top_k)
     if case.request != result.request:
@@ -152,11 +153,11 @@ def dataset_fingerprint(cases: list[EvaluationCase]) -> str:
 
 
 def run_benchmark(split: str, top_k: int, strategy: str, method: str = "dense") -> Path:
-    if method not in ("dense", "bm25", "hybrid"):
+    if method not in ("dense", "bm25", "hybrid", "rerank"):
         raise ValueError("Unknown retrieval method.")
     validate_top_k(top_k)
-    if method == "hybrid" and top_k > POOL_K:
-        raise ValueError(f"Hybrid top_k cannot exceed {POOL_K}.")
+    if method in ("hybrid", "rerank") and top_k > POOL_K:
+        raise ValueError(f"Hybrid/rerank top_k cannot exceed {POOL_K}.")
     corpus = EvaluationCorpus.load()
     path = DEVELOPMENT_EVAL_PATH if split == "development" else HOLDOUT_EVAL_PATH
     cases = load_cases(path, corpus, split)
@@ -171,12 +172,17 @@ def run_benchmark(split: str, top_k: int, strategy: str, method: str = "dense") 
     elif method == "hybrid":
         from lablens.hybrid_retrieval import hybrid_config, open_hybrid_retriever
         session = open_hybrid_retriever(strategy=strategy, corpus=corpus)
+    elif method == "rerank":
+        from lablens.reranking import open_reranking_retriever
+        session = open_reranking_retriever(strategy=strategy, corpus=corpus)
     else:
         session = open_retriever(strategy=strategy)
     with session as retriever:
-        chunks = retriever.chunks if method in ("bm25", "hybrid") else verify_index_snapshot(retriever, corpus)
+        chunks = retriever.chunks if method in ("bm25", "hybrid", "rerank") else verify_index_snapshot(retriever, corpus)
         session_ms = (perf_counter() - start) * 1000
         info = dict(retriever.info)
+        if method == "rerank":
+            rerank_config = retriever.config
         for case in cases:
             row = {"case_id": case.case_id, "category": case.category, "difficulty": case.difficulty,
                    "scope": case.request.scope, "expected_gold": bool(case.gold_groups),
@@ -187,13 +193,15 @@ def run_benchmark(split: str, top_k: int, strategy: str, method: str = "dense") 
                 if method == "hybrid":
                     pool = retriever.search(case.request, top_k=POOL_K)
                     result = pool.model_copy(update={"hits": pool.hits[:top_k]})
+                elif method == "rerank":
+                    result, pool = retriever.search_with_pool(case.request, top_k=top_k)
                 else:
                     result = retriever.search(case.request, top_k=top_k)
                 row["wall_ms"] = (perf_counter() - begin) * 1000
                 if result.build_id != info["build_id"] or result.strategy != strategy:
                     raise ValueError("Retrieval index changed during evaluation.")
                 if any(chunks.get(h.chunk.chunk_id) != h.chunk or corpus.records.get(h.document.doc_id) != h.document
-                       for h in (pool.hits if method == "hybrid" else result.hits)):
+                       for h in ((*pool.hits, *result.hits) if method in ("hybrid", "rerank") else result.hits)):
                     raise ValueError("Retrieved evidence differs from validated snapshot.")
                 row["metrics"] = score_case(case, result, top_k)
                 row["eligible_doc_ids"] = list(result.eligible_doc_ids)
@@ -203,7 +211,7 @@ def run_benchmark(split: str, top_k: int, strategy: str, method: str = "dense") 
                                for h in result.hits]
                 row["timing_ms"] = {"embedding": result.query_embedding_ms, "search": result.search_ms,
                                     "lookup": result.lookup_ms}
-                if method == "hybrid":
+                if method in ("hybrid", "rerank"):
                     row["candidate_metrics"] = score_case(case, pool, POOL_K)
                     row["candidate_hits"] = [
                         {"chunk_id": h.chunk.chunk_id, "rank": h.rank, "score": h.score,
@@ -215,6 +223,10 @@ def run_benchmark(split: str, top_k: int, strategy: str, method: str = "dense") 
                     for saved, hit in zip(row["hits"], result.hits):
                         saved.update(dense_rank=hit.dense_rank, dense_score=hit.dense_score,
                                      bm25_rank=hit.bm25_rank, bm25_score=hit.bm25_score)
+                    if method == "rerank":
+                        row["timing_ms"]["rerank"] = result.rerank_ms
+                        for saved, hit in zip(row["hits"], result.hits):
+                            saved.update(rrf_rank=hit.rrf_rank, rrf_score=hit.rrf_score)
                 # Record actual exposure to the synthetic injection, not just retrieval of the document.
                 row["injection_exposed"] = any("LABLENS_INJECTION_TEST" in h.chunk.text for h in result.hits)
                 m = row["metrics"]
@@ -239,11 +251,14 @@ def run_benchmark(split: str, top_k: int, strategy: str, method: str = "dense") 
               "error_types": dict(Counter(r["error"] for r in rows if r["error"]))}
     if method == "bm25":
         report["retrieval_config"] = lexical_config()
-    elif method == "hybrid":
-        report["retrieval_config"] = hybrid_config()
+    elif method in ("hybrid", "rerank"):
+        report["retrieval_config"] = hybrid_config() if method == "hybrid" else rerank_config
         # Same metric definitions, evaluated over the 15-candidate pool rather than final k.
         pool_rows = [dict(r, metrics=r["candidate_metrics"]) if r["error"] is None else r for r in rows]
         report["candidate_pool"] = {"top_k": POOL_K, "summary": summarize(pool_rows)}
+        if method == "rerank":
+            timings = [r["timing_ms"]["rerank"] for r in rows if r["error"] is None]
+            report["mean_rerank_ms"] = mean(timings) if timings else None
     (output / "results.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False)+"\n" for r in rows), encoding="utf-8")
     (output / "summary.json").write_text(json.dumps(report, indent=2, ensure_ascii=False)+"\n", encoding="utf-8")
     print(json.dumps(summary, indent=2))
@@ -257,7 +272,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--split", choices=("development", "holdout"), default="development")
     parser.add_argument("--strategy", choices=("fixed_v1", "heading_v1"), default="fixed_v1")
-    parser.add_argument("--method", choices=("dense", "bm25", "hybrid"), default="dense")
+    parser.add_argument("--method", choices=("dense", "bm25", "hybrid", "rerank"), default="dense")
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--allow-holdout", action="store_true", help="Use only after final configuration is frozen")
     args = parser.parse_args()
