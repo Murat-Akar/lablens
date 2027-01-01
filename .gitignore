@@ -37,3 +37,13 @@ logs/
 # Operating system files
 .DS_Store
 Thumbs.db
+
+# Local editor configuration
+.vscode/
+
+# Raw evaluation artifacts
+data/eval/runs/
+data/eval/generation_runs/
+
+# Streamlit credentials
+.streamlit/secrets.toml

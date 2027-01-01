@@ -291,8 +291,9 @@ The archived pytest cache also contains 204 test case identifiers.
 The live test suite and hosted generation calls were not rerun
 during the archive-based review.
 
-A local runtime smoke test remains required before web interface
-integration.
+Local runtime verification was subsequently completed successfully,
+including index inspection, the automated regression suite, a hosted
+synthetic-document query, and deterministic empty-scope abstention.
 
 ## 11. Limitations and Release Considerations
 
