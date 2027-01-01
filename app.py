@@ -9,6 +9,7 @@ from lablens.generation import AnswerResult
 from lablens.metadata import is_eligible, load_manifest
 from lablens.schemas import AskRequest
 from lablens.web_service import LabLensService
+from lablens.web_evaluation import render_evaluation_page
 
 
 st.set_page_config(
@@ -43,7 +44,7 @@ def render_sidebar() -> str:
 
         page = st.radio(
             "Navigation",
-            ["Ask LabLens", "Documents"],
+            ["Ask LabLens", "Documents", "Evaluation"],
             label_visibility="collapsed",
         )
 
@@ -433,6 +434,9 @@ def main() -> None:
 
     elif page == "Documents":
         render_documents_page()
+
+    elif page == "Evaluation":
+        render_evaluation_page()
 
 
 if __name__ == "__main__":

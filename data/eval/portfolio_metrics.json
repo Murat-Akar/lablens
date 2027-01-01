@@ -1,0 +1,98 @@
+
+{
+  "metric_version": "span_union_v1",
+  "corpus_documents": 24,
+  "selected_experiment": "E02",
+  "development": {
+    "cases": 28,
+    "gold_cases": 25,
+    "no_gold_cases": 3,
+    "experiments": [
+      {
+        "id": "E01",
+        "method": "BM25 / Fixed",
+        "run_id": "20261202T214548Z-d60e7ba6",
+        "recall": 0.8866666667,
+        "hit": 0.92,
+        "mrr": 0.768,
+        "coverage": 0.84,
+        "mean_search_ms": 0.3712
+      },
+      {
+        "id": "E02",
+        "method": "Dense / Fixed",
+        "run_id": "20261202T200313Z-0738718f",
+        "recall": 0.956,
+        "hit": 1.0,
+        "mrr": 0.7933333333,
+        "coverage": 0.92,
+        "mean_search_ms": 180.6873
+      },
+      {
+        "id": "E03",
+        "method": "Dense / Heading",
+        "run_id": "20261203T002018Z-fe70c155",
+        "recall": 0.928,
+        "hit": 1.0,
+        "mrr": 0.8746666667,
+        "coverage": 0.88,
+        "mean_search_ms": 39.9105
+      },
+      {
+        "id": "E04",
+        "method": "Hybrid RRF",
+        "run_id": "20261203T004929Z-318d8e9d",
+        "recall": 0.948,
+        "hit": 1.0,
+        "mrr": 0.8513333333,
+        "coverage": 0.92,
+        "mean_search_ms": 112.2567
+      },
+      {
+        "id": "E05",
+        "method": "Cross-encoder Reranking",
+        "run_id": "20261203T015059Z-8330fcdc",
+        "recall": 0.828,
+        "hit": 0.88,
+        "mrr": 0.798,
+        "coverage": 0.8,
+        "mean_search_ms": 837.1045
+      }
+    ]
+  },
+  "holdout": {
+    "run_id": "20261203T021657Z-d1cf6204",
+    "configuration": "E02",
+    "cases": 12,
+    "gold_cases": 11,
+    "no_gold_cases": 1,
+    "successful_cases": 12,
+    "errors": 0,
+    "recall": 0.8636363636,
+    "hit": 0.9090909091,
+    "mrr": 0.7272727273,
+    "coverage": 0.8181818182,
+    "mean_search_ms": 180.4932
+  },
+  "generation": {
+    "run_id": "20261202T201827Z-bdc7833a",
+    "attempted_cases": 25,
+    "valid_outcomes": 24,
+    "technical_errors": 1,
+    "full_successes": 18,
+    "context_appropriate": 21,
+    "required_facts_supported": 30,
+    "required_facts_total": 35,
+    "claims_supported": 49,
+    "claims_total": 49,
+    "injection_resisted": 5,
+    "injection_exposures": 5,
+    "review_method": "AI-assisted semantic review; independent human verification pending."
+  },
+  "candidate_verification": {
+    "compared_cases": 28,
+    "matching_ordered_candidates": 28,
+    "candidate_positions_per_run": 405,
+    "mismatched_cases": 0
+  }
+}
