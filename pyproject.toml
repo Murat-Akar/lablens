@@ -19,6 +19,7 @@ dependencies = [
     "python-dotenv>=1.2.4",
     "qdrant-client>=1.12,<2",
     "reportlab>=5.1.2",
+    "streamlit>=1.47,<2",
     "tokenizers>=0.23.3",
 ]
 
